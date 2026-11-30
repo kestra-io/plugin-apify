@@ -8,6 +8,8 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Duration;
@@ -15,6 +17,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -96,6 +99,20 @@ class ProxyAuthenticationTest {
                 out.write(body);
             }
         });
+        stub.createContext("/v2/actors/missing/runs/last", exchange ->
+        {
+            var body = "{\"error\":{\"type\":\"record-not-found\",\"message\":\"Actor was not found\"}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(404, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        stub.createContext("/v2/head-check", exchange ->
+        {
+            exchange.sendResponseHeaders(401, -1);
+            exchange.close();
+        });
         stub.start();
 
         proxySocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -150,6 +167,34 @@ class ProxyAuthenticationTest {
             assertThat(allMessages(failure), containsString("403"));
         } finally {
             connectRefusalStatus = 0;
+        }
+    }
+
+    @Test
+    void apifyNotFoundThroughTheProxyIsNotReportedAsAProxyProblem() {
+        var task = GetLastRun.builder()
+            .apiToken(Property.ofValue("t0ken"))
+            .actorId(Property.ofValue("missing"))
+            .options(proxyOptions(PASSWORD))
+            .build();
+
+        var failure = assertThrows(IllegalStateException.class, () -> task.run(runContextFactory.of()));
+
+        assertThat(failure.getMessage(), containsString("no runs"));
+        assertThat(allMessages(failure), not(containsString("options.proxy")));
+    }
+
+    @Test
+    void headRequestsAreNeverRelabelledAsProxyRefusals() throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("https://localhost:" + stub.getAddress().getPort() + "/v2/head-check"))
+            .method("HEAD", HttpRequest.BodyPublishers.noBody())
+            .build();
+
+        try (var transport = new KestraHttpTransport(runContextFactory.of(), proxyOptions(PASSWORD))) {
+            var response = transport.sendAsync(request).get(10, TimeUnit.SECONDS);
+
+            assertThat(response.statusCode(), is(401));
+            assertThat(response.body().length, is(0));
         }
     }
 

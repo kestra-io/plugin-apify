@@ -5,7 +5,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -18,9 +19,17 @@ import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.http.client.configurations.HttpConfiguration.LoggingType;
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.executions.LogEntry;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.queues.QueueFactoryInterface;
+import io.kestra.core.queues.QueueInterface;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.IdUtils;
+import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.apify.dataset.GetLastRun;
 
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -31,7 +40,6 @@ import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -41,6 +49,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class KestraHttpTransportTest {
     @Inject
     private RunContextFactory runContextFactory;
+
+    @Inject
+    @Named(QueueFactoryInterface.WORKERTASKLOG_NAMED)
+    private QueueInterface<LogEntry> logQueue;
 
     private KestraHttpTransport transport() throws Exception {
         return new KestraHttpTransport(runContextFactory.of(), null);
@@ -105,14 +117,31 @@ class KestraHttpTransportTest {
     }
 
     @Test
-    void neverForwardsRequestHeaderLoggingBecauseItPrintsTheApiToken() {
+    void neverLogsTheApiTokenEvenWhenRequestHeaderLoggingIsRequested(WireMockRuntimeInfo wm) throws Exception {
+        stubFor(get(urlPathEqualTo("/logged")).willReturn(aResponse().withStatus(200).withBody("ok")));
         var options = HttpConfiguration.builder()
             .logs(new LoggingType[]{LoggingType.REQUEST_HEADERS, LoggingType.RESPONSE_HEADERS})
             .build();
+        var runContext = TestsUtils.mockRunContext(
+            runContextFactory,
+            GetLastRun.builder().id("log-" + IdUtils.create()).type(GetLastRun.class.getName()).apiToken(Property.ofValue("unused")).actorId(Property.ofValue("a")).build(),
+            Map.of()
+        );
+        var captured = new CopyOnWriteArrayList<LogEntry>();
+        logQueue.receive(either -> captured.add(either.getLeft()));
 
-        var logs = KestraHttpTransport.configuration(options, null).getLogs();
+        var request = HttpRequest.newBuilder(URI.create(wm.getHttpBaseUrl() + "/logged")).header("Authorization", "Bearer s3cr3t-token").GET().build();
+        try (var transport = new KestraHttpTransport(runContext, options)) {
+            transport.sendAsync(request).get(10, TimeUnit.SECONDS);
+        }
 
-        assertThat(Arrays.asList(logs), contains(LoggingType.RESPONSE_HEADERS));
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (captured.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        var lines = captured.stream().map(LogEntry::getMessage).toList();
+        assertThat(lines.isEmpty(), is(false));
+        assertThat(lines.stream().noneMatch(line -> line.contains("Bearer") || line.contains("s3cr3t-token")), is(true));
     }
 
     @Test
