@@ -29,6 +29,7 @@ import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.models.annotations.Plugin;
+import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContext;
@@ -68,6 +69,7 @@ public abstract class ApifyConnection extends Task implements ApifyConnectionInt
         description = """
             Optional HttpConfiguration applied to every Apify call, whichever the task: `proxy` (type, address, port, username, password), `ssl`, `timeout`, `logs`. Basic proxy authentication needs both `username` and `password`. `actor.Run`, `task.Run` and `dataset.GetLastRun` sign requests with `apiToken` and handle Apify errors themselves, so they ignore `auth`, `allowFailed` and `allowedResponseCodes`. For the same tasks `logs: REQUEST_HEADERS` is ignored so the API token is never logged, the other log types still apply."""
     )
+    @PluginProperty(group = "connection")
     HttpConfiguration options;
 
     protected static String getBaseUrl() {

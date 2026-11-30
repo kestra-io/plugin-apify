@@ -37,6 +37,7 @@ import io.kestra.core.http.client.configurations.SslOptions;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.IdUtils;
 import io.kestra.plugin.apify.dataset.GetLastRun;
 
 import jakarta.inject.Inject;
@@ -50,10 +51,7 @@ import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * The JDK client cannot answer a Basic 407 on an HTTPS tunnel, so the target has to be HTTPS to prove the point:
- * the proxy refuses CONNECT until it sees the right credentials, then tunnels to a self-signed local stub.
- */
+/** JDK client cannot answer a Basic 407 on an HTTPS tunnel, so the target is a self-signed HTTPS stub. */
 @KestraTest
 @Execution(ExecutionMode.SAME_THREAD)
 class ProxyAuthenticationTest {
@@ -79,7 +77,7 @@ class ProxyAuthenticationTest {
     @BeforeAll
     static void start() throws Exception {
         var keyStore = KeyStore.getInstance("PKCS12");
-        try (InputStream in = ProxyAuthenticationTest.class.getResourceAsStream("/test-stub-keystore.p12")) {
+        try (var in = ProxyAuthenticationTest.class.getResourceAsStream("/test-stub-keystore.p12")) {
             keyStore.load(in, "changeit".toCharArray());
         }
         var keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
@@ -134,6 +132,8 @@ class ProxyAuthenticationTest {
         connectTargets.clear();
         connectCredentials.clear();
         var task = GetLastRun.builder()
+            .id("proxy-" + IdUtils.create())
+            .type(GetLastRun.class.getName())
             .apiToken(Property.ofValue("t0ken"))
             .actorId(Property.ofValue("act1"))
             .options(proxyOptions("wrong-password"))
@@ -154,6 +154,8 @@ class ProxyAuthenticationTest {
         connectRefusalStatus = 403;
         try {
             var task = GetLastRun.builder()
+                .id("proxy-" + IdUtils.create())
+                .type(GetLastRun.class.getName())
                 .apiToken(Property.ofValue("t0ken"))
                 .actorId(Property.ofValue("act1"))
                 .options(proxyOptions(PASSWORD))
@@ -173,6 +175,8 @@ class ProxyAuthenticationTest {
     @Test
     void apifyNotFoundThroughTheProxyIsNotReportedAsAProxyProblem() {
         var task = GetLastRun.builder()
+            .id("proxy-" + IdUtils.create())
+            .type(GetLastRun.class.getName())
             .apiToken(Property.ofValue("t0ken"))
             .actorId(Property.ofValue("missing"))
             .options(proxyOptions(PASSWORD))
@@ -226,6 +230,8 @@ class ProxyAuthenticationTest {
         var options = proxyOptions(PASSWORD);
 
         var run = GetLastRun.builder()
+            .id("proxy-" + IdUtils.create())
+            .type(GetLastRun.class.getName())
             .apiToken(Property.ofValue("t0ken"))
             .actorId(Property.ofValue("act1"))
             .options(options)

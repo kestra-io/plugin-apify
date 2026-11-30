@@ -118,7 +118,7 @@ class KestraHttpTransportTest {
 
     @Test
     void neverLogsTheApiTokenEvenWhenRequestHeaderLoggingIsRequested(WireMockRuntimeInfo wm) throws Exception {
-        stubFor(get(urlPathEqualTo("/logged")).willReturn(aResponse().withStatus(200).withBody("ok")));
+        stubFor(get(urlPathEqualTo("/logged")).willReturn(aResponse().withStatus(200).withHeader("X-Log-Marker", "done").withBody("ok")));
         var options = HttpConfiguration.builder()
             .logs(new LoggingType[]{LoggingType.REQUEST_HEADERS, LoggingType.RESPONSE_HEADERS})
             .build();
@@ -127,21 +127,30 @@ class KestraHttpTransportTest {
             GetLastRun.builder().id("log-" + IdUtils.create()).type(GetLastRun.class.getName()).apiToken(Property.ofValue("unused")).actorId(Property.ofValue("a")).build(),
             Map.of()
         );
-        var captured = new CopyOnWriteArrayList<LogEntry>();
-        logQueue.receive(either -> captured.add(either.getLeft()));
+        var taskRunId = ((Map<?, ?>) runContext.getVariables().get("taskrun")).get("id");
+        var captured = new CopyOnWriteArrayList<String>();
+        var cancel = logQueue.receive(either -> {
+            var entry = either.getLeft();
+            if (entry != null && taskRunId.equals(entry.getTaskRunId())) {
+                captured.add(entry.getMessage());
+            }
+        });
 
-        var request = HttpRequest.newBuilder(URI.create(wm.getHttpBaseUrl() + "/logged")).header("Authorization", "Bearer s3cr3t-token").GET().build();
-        try (var transport = new KestraHttpTransport(runContext, options)) {
-            transport.sendAsync(request).get(10, TimeUnit.SECONDS);
-        }
+        try {
+            var request = HttpRequest.newBuilder(URI.create(wm.getHttpBaseUrl() + "/logged")).header("Authorization", "Bearer s3cr3t-token").GET().build();
+            try (var transport = new KestraHttpTransport(runContext, options)) {
+                transport.sendAsync(request).get(10, TimeUnit.SECONDS);
+            }
 
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (captured.isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(50);
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (captured.stream().noneMatch(line -> line.contains("X-Log-Marker")) && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(captured.stream().anyMatch(line -> line.contains("X-Log-Marker")), is(true));
+            assertThat(captured.stream().noneMatch(line -> line.contains("Bearer") || line.contains("s3cr3t-token")), is(true));
+        } finally {
+            cancel.run();
         }
-        var lines = captured.stream().map(LogEntry::getMessage).toList();
-        assertThat(lines.isEmpty(), is(false));
-        assertThat(lines.stream().noneMatch(line -> line.contains("Bearer") || line.contains("s3cr3t-token")), is(true));
     }
 
     @Test
