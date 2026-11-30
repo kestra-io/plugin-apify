@@ -10,7 +10,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.Objects;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -38,6 +40,10 @@ import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 
@@ -106,19 +112,51 @@ class ProxyAuthenticationTest {
     }
 
     @Test
-    void sdkTaskAuthenticatesAgainstTheProxyForAnHttpsTarget() throws Exception {
-        var options = HttpConfiguration.builder()
+    void wrongProxyPasswordFailsFastWithAHintOnOptionsProxy() {
+        connectTargets.clear();
+        connectCredentials.clear();
+        var task = GetLastRun.builder()
+            .apiToken(Property.ofValue("t0ken"))
+            .actorId(Property.ofValue("act1"))
+            .options(proxyOptions("wrong-password"))
+            .build();
+
+        var start = System.nanoTime();
+        var failure = assertThrows(Exception.class, () -> task.run(runContextFactory.of()));
+        var elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+        assertThat(elapsed.compareTo(Duration.ofSeconds(5)) < 0, is(true));
+        assertThat(allMessages(failure), containsString("options.proxy"));
+        assertThat(allMessages(failure), not(containsString("wrong-password")));
+        assertThat(connectCredentials.stream().filter(Objects::nonNull).count(), lessThanOrEqualTo(1L));
+    }
+
+    private static String allMessages(Throwable failure) {
+        var messages = new StringBuilder();
+        for (var current = failure; current != null; current = current.getCause()) {
+            messages.append(current.getMessage()).append(' ');
+        }
+        return messages.toString();
+    }
+
+    private static HttpConfiguration proxyOptions(String password) {
+        return HttpConfiguration.builder()
             .proxy(
                 ProxyConfiguration.builder()
                     .type(Property.ofValue(Proxy.Type.HTTP))
                     .address(Property.ofValue("localhost"))
                     .port(Property.ofValue(proxySocket.getLocalPort()))
                     .username(Property.ofValue(USERNAME))
-                    .password(Property.ofValue(PASSWORD))
+                    .password(Property.ofValue(password))
                     .build()
             )
             .ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(true)).build())
             .build();
+    }
+
+    @Test
+    void sdkTaskAuthenticatesAgainstTheProxyForAnHttpsTarget() throws Exception {
+        var options = proxyOptions(PASSWORD);
 
         var run = GetLastRun.builder()
             .apiToken(Property.ofValue("t0ken"))

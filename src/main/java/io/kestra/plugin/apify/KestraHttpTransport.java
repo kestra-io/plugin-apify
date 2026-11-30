@@ -151,14 +151,27 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
             var response = captured[0];
             var status = response.getStatus().getCode();
             if (status == 407) {
-                throw new IllegalStateException("The proxy rejected the credentials (407 Proxy Authentication Required), check `options.proxy` username and password");
+                return proxyAuthenticationRequired(request);
             }
             return new BufferedResponse<>(status, request, response.getHeaders(), body.toByteArray());
-        } catch (RuntimeException e) {
-            throw e;
         } catch (Exception e) {
+            if (findCause(e, TunnelRefusedException.class) instanceof TunnelRefusedException tunnel && tunnel.getResponse().getCode() == 407) {
+                return proxyAuthenticationRequired(request);
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
             throw new CompletionException(e);
         }
+    }
+
+    /** A synthetic Apify-style error response: a transport exception would be retried by the SDK, a 407 is not. */
+    private static HttpResponse<byte[]> proxyAuthenticationRequired(HttpRequest request) {
+        var body = """
+            {"error":{"type":"proxy-authentication-required","message":"The proxy rejected the credentials (407 Proxy Authentication Required), check `options.proxy` username and password"}}"""
+            .getBytes(StandardCharsets.UTF_8);
+        var headers = HttpHeaders.of(java.util.Map.of("Content-Type", List.of("application/json")), (name, value) -> true);
+        return new BufferedResponse<>(407, request, headers, body);
     }
 
     private HttpClient clientFor(boolean followRedirects) throws IllegalVariableEvaluationException {
@@ -240,11 +253,6 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
         var timeout = findCause(failure, TimeoutException.class, SocketTimeoutException.class, ConnectTimeoutException.class);
         if (timeout != null) {
             return new HttpTimeoutException("Request to Apify timed out: " + timeout.getMessage(), timeout);
-        }
-
-        var refused = findCause(failure, TunnelRefusedException.class);
-        if (refused instanceof TunnelRefusedException tunnel && tunnel.getResponse().getCode() == 407) {
-            return new IllegalStateException("The proxy rejected the credentials (407 Proxy Authentication Required), check `options.proxy` username and password", refused);
         }
 
         return failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
