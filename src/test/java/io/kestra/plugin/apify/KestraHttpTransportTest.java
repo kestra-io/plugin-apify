@@ -5,6 +5,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -14,6 +15,8 @@ import com.apify.client.http.HttpTimeoutException;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 
+import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.HttpConfiguration.LoggingType;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.runners.RunContextFactory;
 
@@ -28,6 +31,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -98,6 +102,17 @@ class KestraHttpTransportTest {
 
             assertThat(failure.getCause(), instanceOf(HttpTimeoutException.class));
         }
+    }
+
+    @Test
+    void neverForwardsRequestHeaderLoggingBecauseItPrintsTheApiToken() {
+        var options = HttpConfiguration.builder()
+            .logs(new LoggingType[]{LoggingType.REQUEST_HEADERS, LoggingType.RESPONSE_HEADERS})
+            .build();
+
+        var logs = KestraHttpTransport.configuration(options, null).getLogs();
+
+        assertThat(Arrays.asList(logs), contains(LoggingType.RESPONSE_HEADERS));
     }
 
     @Test

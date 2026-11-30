@@ -12,8 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.Base64;
-import java.util.Objects;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -41,11 +41,11 @@ import jakarta.inject.Inject;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.is;
 
 /**
  * The JDK client cannot answer a Basic 407 on an HTTPS tunnel, so the target has to be HTTPS to prove the point:
@@ -68,6 +68,7 @@ class ProxyAuthenticationTest {
     private static HttpsServer stub;
     private static ServerSocket proxySocket;
     private static volatile boolean proxyRunning = true;
+    private static volatile int connectRefusalStatus = 0;
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -129,6 +130,27 @@ class ProxyAuthenticationTest {
         assertThat(allMessages(failure), containsString("options.proxy"));
         assertThat(allMessages(failure), not(containsString("wrong-password")));
         assertThat(connectCredentials.stream().filter(Objects::nonNull).count(), lessThanOrEqualTo(1L));
+    }
+
+    @Test
+    void proxyRefusingTheTunnelWith403FailsFast() {
+        connectRefusalStatus = 403;
+        try {
+            var task = GetLastRun.builder()
+                .apiToken(Property.ofValue("t0ken"))
+                .actorId(Property.ofValue("act1"))
+                .options(proxyOptions(PASSWORD))
+                .build();
+
+            var start = System.nanoTime();
+            var failure = assertThrows(Exception.class, () -> task.run(runContextFactory.of()));
+
+            assertThat(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(5)) < 0, is(true));
+            assertThat(allMessages(failure), containsString("options.proxy"));
+            assertThat(allMessages(failure), containsString("403"));
+        } finally {
+            connectRefusalStatus = 0;
+        }
     }
 
     private static String allMessages(Throwable failure) {
@@ -206,6 +228,12 @@ class ProxyAuthenticationTest {
                 if (parts[0].equals("CONNECT")) {
                     connectTargets.add(parts[1]);
                     connectCredentials.add(credentials);
+                }
+
+                if (parts[0].equals("CONNECT") && connectRefusalStatus != 0) {
+                    out.write(("HTTP/1.1 " + connectRefusalStatus + " Forbidden\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    return;
                 }
 
                 if (!parts[0].equals("CONNECT") || !authorized) {

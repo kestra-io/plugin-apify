@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient.Version;
@@ -13,7 +14,9 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +24,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -35,36 +39,42 @@ import com.apify.client.http.HttpTransport;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.HttpConfiguration.LoggingType;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 
-/**
- * Sends the Apify SDK traffic through the Kestra {@link HttpClient}, so {@code options} (proxy, SSL, timeouts, logs)
- * applies to the SDK-backed tasks the same way as to the raw HTTP ones. The JDK client cannot do Basic proxy
- * authentication for HTTPS targets without a JVM-wide property change.
- */
+/** Sends the SDK traffic through the Kestra {@link HttpClient}: the JDK client cannot do Basic proxy auth on HTTPS tunnels. */
 final class KestraHttpTransport implements HttpTransport, AutoCloseable {
     private static final Set<String> RESTRICTED_HEADERS = Set.of("content-length", "host", "connection", "content-type");
 
+    private static final String PROXY_CREDENTIALS_MESSAGE = "The proxy rejected the credentials (407 Proxy Authentication Required), check `options.proxy` username and password";
+
+    private static final String TUNNEL_REFUSED_MESSAGE = "Received HTTP %d without an Apify error body through the proxy, the proxy probably refused the connection to Apify, check `options.proxy` and the proxy access rules";
+
     private final RunContext runContext;
+    private final boolean proxied;
     private final HttpConfiguration followingConfiguration;
     private final HttpConfiguration nonFollowingConfiguration;
     private final HttpClient followingClient;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable ->
+    {
+        var thread = new Thread(runnable, "apify-request-timeout");
+        thread.setDaemon(true);
+        return thread;
+    });
     private HttpClient nonFollowingClient;
 
     KestraHttpTransport(RunContext runContext, HttpConfiguration options) throws IllegalVariableEvaluationException {
         this.runContext = runContext;
+        this.proxied = options != null && options.getProxy() != null && options.getProxy().getAddress() != null;
         this.followingConfiguration = configuration(options, options == null ? null : options.getFollowRedirects());
         this.nonFollowingConfiguration = configuration(options, Property.ofValue(false));
         this.followingClient = new HttpClient(runContext, followingConfiguration);
     }
 
-    /**
-     * Copies field by field because HttpConfiguration.toBuilder() replays its deprecated proxy fields through the
-     * builder and wipes the proxy address.
-     */
-    private static HttpConfiguration configuration(HttpConfiguration options, Property<Boolean> followRedirects) {
+    /** Copies field by field: toBuilder() replays the deprecated proxy fields and wipes the proxy address. */
+    static HttpConfiguration configuration(HttpConfiguration options, Property<Boolean> followRedirects) {
         var builder = HttpConfiguration.builder()
             .allowFailed(Property.ofValue(true));
 
@@ -76,12 +86,17 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
             builder.timeout(options.getTimeout())
                 .proxy(options.getProxy())
                 .ssl(options.getSsl())
-                .logs(options.getLogs())
+                .logs(withoutRequestHeaders(options.getLogs()))
                 .enabledTcpExtendedKeepAlive(options.getEnabledTcpExtendedKeepAlive())
                 .defaultCharset(options.getDefaultCharset());
         }
 
         return builder.build();
+    }
+
+    /** The core client logs request headers verbatim, which would print the Bearer token. */
+    private static LoggingType[] withoutRequestHeaders(LoggingType[] logs) {
+        return logs == null ? null : Arrays.stream(logs).filter(type -> type != LoggingType.REQUEST_HEADERS).toArray(LoggingType[]::new);
     }
 
     @Override
@@ -91,18 +106,40 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
 
     @Override
     public CompletableFuture<HttpResponse<byte[]>> sendAsync(HttpRequest request, boolean followRedirects) {
-        var future = CompletableFuture.supplyAsync(() -> execute(request, followRedirects), executor);
+        var result = new CompletableFuture<HttpResponse<byte[]>>();
+        var task = executor.submit(() ->
+        {
+            try {
+                result.complete(execute(request, followRedirects));
+            } catch (Throwable failure) {
+                result.completeExceptionally(mapFailure(failure));
+            }
+        });
+
         var timeout = request.timeout();
         if (timeout.isPresent()) {
-            future = future.orTimeout(timeout.get().toMillis(), TimeUnit.MILLISECONDS);
+            var limit = timeout.get().toMillis();
+            var timer = scheduler.schedule(
+                () -> result.completeExceptionally(
+                    new HttpTimeoutException(
+                        "Apify request timed out after %d ms, raise `options.timeout.readIdleTimeout` if the API is slow".formatted(limit),
+                        new TimeoutException()
+                    )
+                ),
+                limit,
+                TimeUnit.MILLISECONDS
+            );
+            result.whenComplete((response, failure) -> timer.cancel(false));
         }
-        return future.handle((response, failure) ->
+
+        // interrupting the virtual thread closes the Apache socket, so a timed out or cancelled call stops running
+        result.whenComplete((response, failure) ->
         {
-            if (failure == null) {
-                return response;
+            if (failure != null) {
+                task.cancel(true);
             }
-            throw new CompletionException(mapFailure(failure));
         });
+        return result;
     }
 
     @Override
@@ -124,6 +161,7 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
 
     @Override
     public void close() {
+        scheduler.shutdownNow();
         executor.shutdownNow();
         closeQuietly(followingClient);
         synchronized (this) {
@@ -144,19 +182,29 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
                         stream.transferTo(body);
                     }
                 } catch (IOException e) {
-                    throw new java.io.UncheckedIOException(e);
+                    throw new UncheckedIOException(e);
                 }
             });
 
             var response = captured[0];
             var status = response.getStatus().getCode();
             if (status == 407) {
-                return proxyAuthenticationRequired(request);
+                return proxyError(request, 407, "proxy-authentication-required", PROXY_CREDENTIALS_MESSAGE);
             }
-            return new BufferedResponse<>(status, request, response.getHeaders(), body.toByteArray());
+            var bytes = body.toByteArray();
+            if (isTunnelRefusal(request, status, bytes)) {
+                return proxyError(request, status, "proxy-tunnel-refused", TUNNEL_REFUSED_MESSAGE.formatted(status));
+            }
+            return new BufferedResponse<>(status, request, response.getHeaders(), bytes);
         } catch (Exception e) {
-            if (findCause(e, TunnelRefusedException.class) instanceof TunnelRefusedException tunnel && tunnel.getResponse().getCode() == 407) {
-                return proxyAuthenticationRequired(request);
+            if (findCause(e, TunnelRefusedException.class) instanceof TunnelRefusedException tunnel) {
+                var status = tunnel.getResponse().getCode();
+                if (status == 407) {
+                    return proxyError(request, 407, "proxy-authentication-required", PROXY_CREDENTIALS_MESSAGE);
+                }
+                if (status >= 400 && status < 500) {
+                    return proxyError(request, status, "proxy-tunnel-refused", TUNNEL_REFUSED_MESSAGE.formatted(status));
+                }
             }
             if (e instanceof RuntimeException runtime) {
                 throw runtime;
@@ -165,13 +213,19 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
         }
     }
 
-    /** A synthetic Apify-style error response: a transport exception would be retried by the SDK, a 407 is not. */
-    private static HttpResponse<byte[]> proxyAuthenticationRequired(HttpRequest request) {
-        var body = """
-            {"error":{"type":"proxy-authentication-required","message":"The proxy rejected the credentials (407 Proxy Authentication Required), check `options.proxy` username and password"}}"""
-            .getBytes(StandardCharsets.UTF_8);
-        var headers = HttpHeaders.of(java.util.Map.of("Content-Type", List.of("application/json")), (name, value) -> true);
-        return new BufferedResponse<>(407, request, headers, body);
+    /** Apache hands a refused CONNECT back as a plain response, which only differs from an Apify error by its missing JSON error body. */
+    private boolean isTunnelRefusal(HttpRequest request, int status, byte[] body) {
+        return proxied
+            && "https".equalsIgnoreCase(request.uri().getScheme())
+            && status >= 400 && status < 500 && status != 429
+            && !new String(body, StandardCharsets.UTF_8).contains("\"error\"");
+    }
+
+    /** A synthetic Apify-style error response: a transport exception would be retried by the SDK, a 4xx is not. */
+    private static HttpResponse<byte[]> proxyError(HttpRequest request, int status, String type, String message) {
+        var body = "{\"error\":{\"type\":\"%s\",\"message\":\"%s\"}}".formatted(type, message.replace("\"", "\\\"")).getBytes(StandardCharsets.UTF_8);
+        var headers = HttpHeaders.of(Map.of("Content-Type", List.of("application/json")), (name, value) -> true);
+        return new BufferedResponse<>(status, request, headers, body);
     }
 
     private HttpClient clientFor(boolean followRedirects) throws IllegalVariableEvaluationException {
@@ -252,7 +306,7 @@ final class KestraHttpTransport implements HttpTransport, AutoCloseable {
     private static Throwable mapFailure(Throwable failure) {
         var timeout = findCause(failure, TimeoutException.class, SocketTimeoutException.class, ConnectTimeoutException.class);
         if (timeout != null) {
-            return new HttpTimeoutException("Request to Apify timed out: " + timeout.getMessage(), timeout);
+            return new HttpTimeoutException("Apify request timed out (connect or read idle limit reached), check `options.timeout`", timeout);
         }
 
         return failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;

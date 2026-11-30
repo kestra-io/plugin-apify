@@ -66,7 +66,7 @@ public abstract class ApifyConnection extends Task implements ApifyConnectionInt
     @Schema(
         title = "HTTP client options",
         description = """
-            Optional HttpConfiguration applied to every Apify call, whichever the task: `proxy` (type, address, port, username, password), `ssl`, `timeout`, `logs`. Basic proxy authentication needs both `username` and `password`. `auth` and `allowFailed` are ignored by the tasks that run an actor or task, which sign requests with `apiToken` and handle Apify errors themselves."""
+            Optional HttpConfiguration applied to every Apify call, whichever the task: `proxy` (type, address, port, username, password), `ssl`, `timeout`, `logs`. Basic proxy authentication needs both `username` and `password`. `actor.Run`, `task.Run` and `dataset.GetLastRun` sign requests with `apiToken` and handle Apify errors themselves, so they ignore `auth`, `allowFailed` and `allowedResponseCodes`. For the same tasks `logs: REQUEST_HEADERS` is ignored so the API token is never logged, the other log types still apply."""
     )
     HttpConfiguration options;
 
@@ -238,7 +238,7 @@ public abstract class ApifyConnection extends Task implements ApifyConnectionInt
         var transport = new KestraHttpTransport(runContext, this.options);
 
         try {
-            ApifyClientBuilder builder = ApifyClient.builder()
+            var builder = ApifyClient.builder()
                 .token(rApiToken)
                 .baseUrl(sdkBaseUrl())
                 .header(INTEGRATION_HEADER, INTEGRATION_VALUE)
