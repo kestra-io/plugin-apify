@@ -56,14 +56,16 @@ public class GetLastRun extends ApifyConnection implements RunnableTask<ActorRun
             () -> new IllegalArgumentException("actorId is required")
         );
 
-        var lastRun = this.apifyClient(runContext)
-            .actor(rActorId)
-            // null status means the last run whatever its outcome, the cast picks the String overload
-            .lastRun((String) null)
-            .get()
-            .join()
-            .orElseThrow(() -> new IllegalStateException("Actor %s has no runs".formatted(rActorId)));
+        try (var sdk = this.apifyClient(runContext)) {
+            var lastRun = sdk.client()
+                .actor(rActorId)
+                // null status means the last run whatever its outcome, the cast picks the String overload
+                .lastRun((String) null)
+                .get()
+                .join()
+                .orElseThrow(() -> new IllegalStateException("Actor %s has no runs".formatted(rActorId)));
 
-        return asPluginModel(lastRun, ActorRun.class);
+            return asPluginModel(lastRun, ActorRun.class);
+        }
     }
 }

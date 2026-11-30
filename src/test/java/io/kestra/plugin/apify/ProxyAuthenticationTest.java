@@ -1,0 +1,223 @@
+package io.kestra.plugin.apify;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
+
+import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.http.client.configurations.SslOptions;
+import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.runners.RunContextFactory;
+import io.kestra.plugin.apify.dataset.GetLastRun;
+
+import jakarta.inject.Inject;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
+
+/**
+ * The JDK client cannot answer a Basic 407 on an HTTPS tunnel, so the target has to be HTTPS to prove the point:
+ * the proxy refuses CONNECT until it sees the right credentials, then tunnels to a self-signed local stub.
+ */
+@KestraTest
+@Execution(ExecutionMode.SAME_THREAD)
+class ProxyAuthenticationTest {
+    private static final String USERNAME = "kestra";
+    private static final String PASSWORD = "s3cret";
+    private static final String RUN_JSON = """
+        {"data":{"id":"run1","actId":"act1","userId":"u1","status":"SUCCEEDED","statusMessage":"done",
+         "startedAt":"2024-01-01T00:00:00.000Z","finishedAt":"2024-01-01T00:05:00.000Z"}}
+        """;
+
+    private static final List<String> stubAuthorizations = new CopyOnWriteArrayList<>();
+    private static final List<String> connectTargets = new CopyOnWriteArrayList<>();
+    private static final List<String> connectCredentials = new CopyOnWriteArrayList<>();
+
+    private static HttpsServer stub;
+    private static ServerSocket proxySocket;
+    private static volatile boolean proxyRunning = true;
+
+    @Inject
+    private RunContextFactory runContextFactory;
+
+    @BeforeAll
+    static void start() throws Exception {
+        var keyStore = KeyStore.getInstance("PKCS12");
+        try (InputStream in = ProxyAuthenticationTest.class.getResourceAsStream("/test-stub-keystore.p12")) {
+            keyStore.load(in, "changeit".toCharArray());
+        }
+        var keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keyManagers.init(keyStore, "changeit".toCharArray());
+        var sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(keyManagers.getKeyManagers(), null, null);
+
+        stub = HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        stub.setHttpsConfigurator(new HttpsConfigurator(sslContext));
+        stub.createContext("/v2/actors/act1/runs/last", exchange ->
+        {
+            stubAuthorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            var body = RUN_JSON.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        stub.start();
+
+        proxySocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        Thread.startVirtualThread(ProxyAuthenticationTest::acceptLoop);
+
+        System.setProperty("apify.api.base.url", "https://localhost:" + stub.getAddress().getPort() + "/v2");
+    }
+
+    @AfterAll
+    static void stop() throws IOException {
+        System.clearProperty("apify.api.base.url");
+        proxyRunning = false;
+        proxySocket.close();
+        stub.stop(0);
+    }
+
+    @Test
+    void sdkTaskAuthenticatesAgainstTheProxyForAnHttpsTarget() throws Exception {
+        var options = HttpConfiguration.builder()
+            .proxy(
+                ProxyConfiguration.builder()
+                    .type(Property.ofValue(Proxy.Type.HTTP))
+                    .address(Property.ofValue("localhost"))
+                    .port(Property.ofValue(proxySocket.getLocalPort()))
+                    .username(Property.ofValue(USERNAME))
+                    .password(Property.ofValue(PASSWORD))
+                    .build()
+            )
+            .ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(true)).build())
+            .build();
+
+        var run = GetLastRun.builder()
+            .apiToken(Property.ofValue("t0ken"))
+            .actorId(Property.ofValue("act1"))
+            .options(options)
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(run.getId(), is("run1"));
+        assertThat(stubAuthorizations, contains("Bearer t0ken"));
+        assertThat(connectTargets, hasItem("localhost:" + stub.getAddress().getPort()));
+        var expected = "Basic " + Base64.getEncoder().encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+        assertThat(connectCredentials, hasItem(expected));
+    }
+
+    private static void acceptLoop() {
+        while (proxyRunning) {
+            try {
+                var client = proxySocket.accept();
+                Thread.startVirtualThread(() -> serve(client));
+            } catch (IOException e) {
+                return;
+            }
+        }
+    }
+
+    private static void serve(Socket client) {
+        try (client) {
+            var in = client.getInputStream();
+            var out = client.getOutputStream();
+            while (true) {
+                var head = readHead(in);
+                if (head == null) {
+                    return;
+                }
+                var lines = head.split("\r\n");
+                var parts = lines[0].split(" ");
+                String credentials = null;
+                for (var line : lines) {
+                    if (line.regionMatches(true, 0, "Proxy-Authorization:", 0, 20)) {
+                        credentials = line.substring(20).strip();
+                    }
+                }
+
+                var authorized = credentials != null
+                    && credentials.equals("Basic " + Base64.getEncoder().encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8)));
+                if (parts[0].equals("CONNECT")) {
+                    connectTargets.add(parts[1]);
+                    connectCredentials.add(credentials);
+                }
+
+                if (!parts[0].equals("CONNECT") || !authorized) {
+                    out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    continue;
+                }
+
+                var hostPort = parts[1].split(":");
+                try (var upstream = new Socket(hostPort[0], Integer.parseInt(hostPort[1]))) {
+                    out.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    var pump = Thread.startVirtualThread(() -> pipe(client, upstream));
+                    pipe(upstream, client);
+                    pump.join();
+                }
+                return;
+            }
+        } catch (Exception e) {
+            // the client closing the tunnel ends the connection
+        }
+    }
+
+    private static void pipe(Socket from, Socket to) {
+        try {
+            from.getInputStream().transferTo(to.getOutputStream());
+        } catch (IOException ignored) {
+            // peer closed
+        } finally {
+            try {
+                to.shutdownOutput();
+            } catch (IOException ignored) {
+                // already closed
+            }
+        }
+    }
+
+    private static String readHead(InputStream in) throws IOException {
+        var buffer = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            buffer.write(b);
+            var size = buffer.size();
+            if (size >= 4) {
+                var bytes = buffer.toByteArray();
+                if (bytes[size - 4] == '\r' && bytes[size - 3] == '\n' && bytes[size - 2] == '\r' && bytes[size - 1] == '\n') {
+                    return buffer.toString(StandardCharsets.US_ASCII);
+                }
+            }
+        }
+        return null;
+    }
+}

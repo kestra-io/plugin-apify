@@ -20,8 +20,6 @@ import java.util.function.Consumer;
 
 import com.apify.client.ApifyClient;
 import com.apify.client.ApifyClientBuilder;
-import com.apify.client.http.DefaultHttpTransport;
-import com.apify.client.http.HttpTransport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -67,7 +65,8 @@ public abstract class ApifyConnection extends Task implements ApifyConnectionInt
 
     @Schema(
         title = "HTTP client options",
-        description = "Optional HttpConfiguration applied to every Apify call. SDK-backed tasks honour `timeout.readIdleTimeout` only, the raw HTTP tasks honour the full configuration."
+        description = """
+            Optional HttpConfiguration applied to every Apify call, whichever the task: `proxy` (type, address, port, username, password), `ssl`, `timeout`, `logs`. Basic proxy authentication needs both `username` and `password`. `auth` and `allowFailed` are ignored by the tasks that run an actor or task, which sign requests with `apiToken` and handle Apify errors themselves."""
     )
     HttpConfiguration options;
 
@@ -210,52 +209,58 @@ public abstract class ApifyConnection extends Task implements ApifyConnectionInt
             .addHeader("Content-Type", JSON_CONTENT_TYPE);
     }
 
-    /**
-     * Builds an SDK client. The integration header is re-added through a transport wrapper because the SDK has no
-     * header hook, and Apify uses it to attribute traffic to Kestra.
-     */
-    protected ApifyClient apifyClient(RunContext runContext) throws IllegalVariableEvaluationException {
+    /** Owns the transport so the HTTP resources are released once the SDK call is done, ApifyClient is not closeable. */
+    protected static final class ApifyClientHandle implements AutoCloseable {
+        private final ApifyClient client;
+        private final KestraHttpTransport transport;
+
+        private ApifyClientHandle(ApifyClient client, KestraHttpTransport transport) {
+            this.client = client;
+            this.transport = transport;
+        }
+
+        public ApifyClient client() {
+            return client;
+        }
+
+        @Override
+        public void close() {
+            transport.close();
+        }
+    }
+
+    /** Builds an SDK client over the Kestra HTTP client, so `options` (proxy, SSL, timeouts) applies to it. */
+    protected ApifyClientHandle apifyClient(RunContext runContext) throws IllegalVariableEvaluationException {
         String rApiToken = runContext.render(this.apiToken).as(String.class).orElseThrow(
             () -> new IllegalArgumentException("Missing required apiToken field")
         );
 
-        ApifyClientBuilder builder = ApifyClient.builder()
-            .token(rApiToken)
-            .baseUrl(sdkBaseUrl())
-            .httpTransport(new IntegrationHeaderTransport(new DefaultHttpTransport()));
+        var transport = new KestraHttpTransport(runContext, this.options);
 
-        if (this.options != null && this.options.getTimeout() != null) {
-            runContext.render(this.options.getTimeout().getReadIdleTimeout())
-                .as(Duration.class)
-                .ifPresent(builder::timeout);
+        try {
+            ApifyClientBuilder builder = ApifyClient.builder()
+                .token(rApiToken)
+                .baseUrl(sdkBaseUrl())
+                .header(INTEGRATION_HEADER, INTEGRATION_VALUE)
+                .httpTransport(transport);
+
+            if (this.options != null && this.options.getTimeout() != null) {
+                runContext.render(this.options.getTimeout().getReadIdleTimeout())
+                    .as(Duration.class)
+                    .ifPresent(builder::timeout);
+            }
+
+            return new ApifyClientHandle(builder.build(), transport);
+        } catch (RuntimeException | IllegalVariableEvaluationException e) {
+            transport.close();
+            throw e;
         }
-
-        return builder.build();
     }
 
     /** The SDK appends the /v2 API prefix itself, our own base URL already carries it. */
     private static String sdkBaseUrl() {
         String base = getBaseUrl();
         return base.endsWith("/v2") ? base.substring(0, base.length() - 3) : base;
-    }
-
-    /** Stamps every SDK request with the integration header the raw HTTP path used to send. */
-    private record IntegrationHeaderTransport(HttpTransport delegate) implements HttpTransport {
-        @Override
-        public CompletableFuture<java.net.http.HttpResponse<byte[]>> sendAsync(java.net.http.HttpRequest request) {
-            return delegate.sendAsync(withHeader(request));
-        }
-
-        @Override
-        public CompletableFuture<java.net.http.HttpResponse<InputStream>> sendStreamingAsync(java.net.http.HttpRequest request) {
-            return delegate.sendStreamingAsync(withHeader(request));
-        }
-
-        private static java.net.http.HttpRequest withHeader(java.net.http.HttpRequest request) {
-            return java.net.http.HttpRequest.newBuilder(request, (name, value) -> true)
-                .header(INTEGRATION_HEADER, INTEGRATION_VALUE)
-                .build();
-        }
     }
 
     /**

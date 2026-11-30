@@ -145,10 +145,12 @@ public class Run extends ApifyConnection implements RunnableTask<ActorRun> {
         runContext.render(this.waitForFinish).as(Integer.class).ifPresent(v -> startOptions.waitForFinish(v.longValue()));
         decodedWebhooks(runContext.render(this.webhooks).as(String.class).orElse(null)).ifPresent(startOptions::webhooks);
 
-        return asPluginModel(
-            this.apifyClient(runContext).task(rTaskId).start(rInput, startOptions).join(),
-            ActorRun.class
-        );
+        try (var sdk = this.apifyClient(runContext)) {
+            return asPluginModel(
+                sdk.client().task(rTaskId).start(rInput, startOptions).join(),
+                ActorRun.class
+            );
+        }
     }
 
 }
