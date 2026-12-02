@@ -54,6 +54,27 @@ import lombok.experimental.SuperBuilder;
                        hashtags: ["fyp"]
                        resultsPerPage: 2
                 """
+        ),
+        @Example(
+            title = "Run an Apify actor through an authenticated HTTP proxy.",
+            full = true,
+            code = """
+                id: run_actor_behind_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: run_actor
+                    type: io.kestra.plugin.apify.actor.Run
+                    actorId: GdWCkxBtKWOsKjdch
+                    apiToken: "{{ secret('APIFY_API_TOKEN') }}"
+                    options:
+                      proxy:
+                        type: HTTP
+                        address: proxy.example.com
+                        port: 3128
+                        username: kestra
+                        password: "{{ secret('PROXY_PASSWORD') }}"
+                """
         )
     }
 )
@@ -141,10 +162,12 @@ public class Run extends ApifyConnection implements RunnableTask<ActorRun> {
         runContext.render(this.waitForFinish).as(Integer.class).ifPresent(v -> startOptions.waitForFinish(v.longValue()));
         decodedWebhooks(runContext.render(this.webhooks).as(String.class).orElse(null)).ifPresent(startOptions::webhooks);
 
-        return asPluginModel(
-            this.apifyClient(runContext).actor(rActorId).start(rInput, startOptions).join(),
-            ActorRun.class
-        );
+        try (var sdk = this.apifyClient(runContext)) {
+            return asPluginModel(
+                sdk.client().actor(rActorId).start(rInput, startOptions).join(),
+                ActorRun.class
+            );
+        }
     }
 
 }
