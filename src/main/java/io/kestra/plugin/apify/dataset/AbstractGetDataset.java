@@ -75,7 +75,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Unwind fields",
-        description = "Fields to unwind in order; array elements become separate records, objects merge into parents. Unwound items ignore the sortDirection flag."
+        description = "Fields to unwind in order; array elements become separate records, objects merge into parents. Unwound array elements retain their original order."
     )
     @PluginProperty(group = "advanced")
     private Property<List<String>> unwind;
@@ -155,9 +155,9 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
         final Map<String, Object> queryParamValues = new HashMap<>(
             Map.of(
-                "cleanValue", runContext.render(this.clean).as(Boolean.class).orElse(true),
+                "clean", runContext.render(this.clean).as(Boolean.class).orElse(true),
                 "offset", runContext.render(this.offset).as(Integer.class).orElse(0),
-                "sortDirection", runContext.render(this.sort).as(ApifySortDirection.class)
+                "desc", runContext.render(this.sort).as(ApifySortDirection.class)
                     .orElse(ApifySortDirection.ASC) == ApifySortDirection.DESC,
                 "flatten", runContext.render(this.flatten).as(Boolean.class).orElse(false),
                 "skipEmpty", runContext.render(this.skipEmpty).as(Boolean.class).orElse(true),
@@ -173,11 +173,11 @@ public abstract class AbstractGetDataset extends ApifyConnection {
         }
 
         if (!rOmit.isEmpty()) {
-            queryParamValues.put("omit", String.join(", ", rOmit));
+            queryParamValues.put("omit", String.join(",", rOmit));
         }
 
         if (!rUnwind.isEmpty()) {
-            queryParamValues.put("unwind", String.join(", ", rUnwind));
+            queryParamValues.put("unwind", String.join(",", rUnwind));
         }
 
         rView.ifPresent(s -> queryParamValues.put("view", s));

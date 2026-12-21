@@ -85,8 +85,8 @@ class GetTest {
         assertThat(
             uri,
             equalTo(
-                "/datasets/DATASET_ID/items?cleanValue=true&flatten=false&limit=1000&offset=0" +
-                    "&simplified=false&skipEmpty=true&skipFailedPages=false&skipHidden=false&sortDirection=false"
+                "/datasets/DATASET_ID/items?clean=true&desc=false&flatten=false&limit=1000&offset=0" +
+                    "&simplified=false&skipEmpty=true&skipFailedPages=false&skipHidden=false"
             )
         );
     }
@@ -116,10 +116,31 @@ class GetTest {
         assertThat(
             uri,
             equalTo(
-                "/datasets/DATASET_ID/items?cleanValue=true" +
+                "/datasets/DATASET_ID/items?clean=true&desc=false" +
                     "&fields=userId%2C%23id%2C%23createdAt%2CpostMeta&flatten=true&limit=10&offset=1" +
-                    "&omit=%23id&simplified=true&skipEmpty=true&skipFailedPages=true&skipHidden=true&sortDirection=false" +
+                    "&omit=%23id&simplified=true&skipEmpty=true&skipFailedPages=true&skipHidden=true" +
                     "&unwind=postMeta&view=DUMMY_VIEW_VALUE"
+            )
+        );
+    }
+
+    @Test
+    void givenDescendingSortAndMultipleFields_whenBuildingTheUrl_thenApifyQueryParametersAreUsed() throws Exception {
+        var task = Get.builder()
+            .datasetId(Property.ofValue("DATASET_ID"))
+            .apiToken(Property.ofValue("API_KEY"))
+            .clean(Property.ofValue(false))
+            .sort(Property.ofValue(ApifySortDirection.DESC))
+            .omit(Property.ofValue(List.of("#id", "#createdAt")))
+            .unwind(Property.ofValue(List.of("postMeta", "comments")))
+            .build();
+
+        assertThat(
+            task.buildURL(runContextFactory.of()),
+            equalTo(
+                "/datasets/DATASET_ID/items?clean=false&desc=true&flatten=false&limit=1000&offset=0" +
+                    "&omit=%23id%2C%23createdAt&simplified=false&skipEmpty=true&skipFailedPages=false&skipHidden=false" +
+                    "&unwind=postMeta%2Ccomments"
             )
         );
     }
