@@ -37,7 +37,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Clean items",
-        description = "Skip empty records and fields prefixed with # when true; default true."
+        description = "Shortcut for `skipHidden: true` and `skipEmpty: true`; default true, so fields prefixed with # are hidden and empty records dropped. Set to false to control `skipHidden` and `skipEmpty` separately."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -98,7 +98,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Skip empty items",
-        description = "Drop empty records when true; default true."
+        description = "Drop empty records when true; default true. Only takes effect on its own when `clean` is false, since `clean: true` already drops them."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -121,7 +121,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Skip hidden",
-        description = "Skip fields prefixed with # when true; default false."
+        description = "Skip fields prefixed with # when true; default false. Only takes effect on its own when `clean` is false, since `clean: true` (the default) already hides them."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")

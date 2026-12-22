@@ -12,6 +12,6 @@ Set `apiToken` (required) to your Apify API token. Store secrets in [secrets](ht
 
 `task.Run` starts an Apify saved task run — set `taskId` (required). Accepts the same optional properties as `actor.Run`.
 
-`dataset.Get` retrieves items from an Apify dataset — set `datasetId` (required). Control the result with `offset` (default 0), `limit` (default 1000), `fields` / `omit` (field filter lists), `clean` (default `true`), `sort` (default `ASC`), `flatten`, `skipEmpty` (default `true`), `skipHidden` (default `false`), `simplified` (default `false`), and `skipFailedPages` (default `false`). The output includes `dataset` (list of items).
+`dataset.Get` retrieves items from an Apify dataset — set `datasetId` (required). Control the result with `offset` (default 0), `limit` (default 1000), `fields` / `omit` (field filter lists), `clean` (default `true`), `sort` (default `ASC`), `flatten`, `skipEmpty` (default `true`), `skipHidden` (default `false`), `simplified` (default `false`), and `skipFailedPages` (default `false`). `clean: true` hides fields starting with `#` and drops empty items, so set `clean: false` to control `skipHidden` and `skipEmpty` separately. The output includes `dataset` (list of items).
 
 `dataset.GetLastRun` retrieves the most recent run of an actor — set `actorId` (required). Returns a full `ActorRun` object (the run detail, including `defaultDatasetId` to fetch its dataset).
