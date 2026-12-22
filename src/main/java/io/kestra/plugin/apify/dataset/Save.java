@@ -66,6 +66,7 @@ import lombok.experimental.SuperBuilder;
                     apiToken: "{{ secret('APIFY_API_TOKEN') }}"
                     datasetId: RNtYOZmecGriFjtDH
                     format: CSV
+                    clean: false
                     fields:
                       - userId
                       - "#id"

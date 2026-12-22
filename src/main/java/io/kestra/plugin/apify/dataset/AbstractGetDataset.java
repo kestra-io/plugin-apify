@@ -37,7 +37,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Clean items",
-        description = "Skip empty records and fields prefixed with # when true; default true."
+        description = "Shortcut for `skipHidden: true` and `skipEmpty: true`; default true, so fields prefixed with # are hidden and empty records dropped. Set to false to control `skipHidden` and `skipEmpty` separately."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -75,7 +75,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Unwind fields",
-        description = "Fields to unwind in order; array elements become separate records, objects merge into parents. Unwound items ignore the sortDirection flag."
+        description = "Fields to unwind in order; array elements become separate records, objects merge into parents. Unwound array elements retain their original order."
     )
     @PluginProperty(group = "advanced")
     private Property<List<String>> unwind;
@@ -98,7 +98,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Skip empty items",
-        description = "Drop empty records when true; default true."
+        description = "Drop empty records when true; default true. Only takes effect on its own when `clean` is false, since `clean: true` already drops them."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -121,7 +121,7 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
     @Schema(
         title = "Skip hidden",
-        description = "Skip fields prefixed with # when true; default false."
+        description = "Skip fields prefixed with # when true; default false. Only takes effect on its own when `clean` is false, since `clean: true` (the default) already hides them."
     )
     @Builder.Default
     @PluginProperty(group = "advanced")
@@ -155,9 +155,9 @@ public abstract class AbstractGetDataset extends ApifyConnection {
 
         final Map<String, Object> queryParamValues = new HashMap<>(
             Map.of(
-                "cleanValue", runContext.render(this.clean).as(Boolean.class).orElse(true),
+                "clean", runContext.render(this.clean).as(Boolean.class).orElse(true),
                 "offset", runContext.render(this.offset).as(Integer.class).orElse(0),
-                "sortDirection", runContext.render(this.sort).as(ApifySortDirection.class)
+                "desc", runContext.render(this.sort).as(ApifySortDirection.class)
                     .orElse(ApifySortDirection.ASC) == ApifySortDirection.DESC,
                 "flatten", runContext.render(this.flatten).as(Boolean.class).orElse(false),
                 "skipEmpty", runContext.render(this.skipEmpty).as(Boolean.class).orElse(true),
@@ -173,11 +173,11 @@ public abstract class AbstractGetDataset extends ApifyConnection {
         }
 
         if (!rOmit.isEmpty()) {
-            queryParamValues.put("omit", String.join(", ", rOmit));
+            queryParamValues.put("omit", String.join(",", rOmit));
         }
 
         if (!rUnwind.isEmpty()) {
-            queryParamValues.put("unwind", String.join(", ", rUnwind));
+            queryParamValues.put("unwind", String.join(",", rUnwind));
         }
 
         rView.ifPresent(s -> queryParamValues.put("view", s));
